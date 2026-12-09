@@ -62,6 +62,12 @@ input[type=range] { accent-color:var(--acc); }
 html,body { touch-action:manipulation; -webkit-tap-highlight-color:transparent; -webkit-user-select:none; user-select:none; }
 #top { padding-top:max(6px, env(safe-area-inset-top)); padding-left:max(10px, env(safe-area-inset-left)); padding-right:max(10px, env(safe-area-inset-right)); }
 .knob, canvas.wave, .pad, .seq i { touch-action:none; }
+.keys { position:relative; display:flex; height:96px; touch-action:none; user-select:none; -webkit-user-select:none; }
+.keys .w { flex:1; border:1px solid var(--line); background:#fffdf6; margin-right:-1px; position:relative; display:flex; align-items:flex-end; justify-content:center; font-size:8px; color:var(--dim); padding-bottom:3px; }
+.keys .b { position:absolute; top:0; height:60%; background:var(--text); z-index:2; border:1px solid var(--text); }
+.keys .on { background:var(--tint) !important; border-color:var(--tint); }
+.drumpads .pad { aspect-ratio:auto; min-height:46px; display:flex; align-items:center; justify-content:center; text-align:center; }
+.pad.play { background:var(--tint, var(--c)); color:var(--bg); }
 /* phone layout */
 @media (max-width: 760px) {
   html,body { font-size:12px; }
@@ -80,6 +86,8 @@ html,body { touch-action:manipulation; -webkit-tap-highlight-color:transparent; 
   .pad { font-size:11px; }
   .seq { grid-template-columns:38px repeat(16, 1fr); } .seq i { height:22px; }
   .fader { height:150px; width:34px; }
+  .keys { height:120px; }
+  .drumpads .pad { min-height:58px; font-size:11px; }
   input[type=range] { min-height:34px; }
   .dim { font-size:10px; }
 }
@@ -95,7 +103,7 @@ html,body { touch-action:manipulation; -webkit-tap-highlight-color:transparent; 
     <button id="tap" data-addr="tap">TAP</button>
     <select id="quant"><option value="0">Q OFF</option><option value="0.25">Q 1/16</option><option value="1" selected>Q 1/4</option><option value="4">Q BAR</option></select>
     <button id="learn">MIDI</button><span id="midiDot" class="dim">○ no MIDI</span>
-    <button id="addDeck">+ DECK</button>
+    <button id="addDeck">+ DECK</button><select id="addInst"><option value="">+ INSTRUMENT</option><option value="synth">SYNTH</option><option value="drums">DRUMS</option></select>
   </span>
   <span class="row"><button id="rec">● REC</button></span>
   <span class="row"><span class="dim">MASTER OUT</span><select id="outSel"><option value="">default</option></select><span class="meter"><i id="outMeter"></i></span></span>
@@ -148,7 +156,7 @@ function knob(name, min, max, val, fmt, onchange, addr) {
   var wrap = el('span', { 'class': 'knob', title: name + ': drag · dbl-click reset' });
   if (addr) wrap.setAttribute('data-addr', addr);
   var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 28 28');
-  svg.innerHTML = '<circle cx="14" cy="14" r="9" fill="none" stroke="rgba(255,255,255,.45)"/><line x1="14" y1="14" x2="14" y2="6" stroke="#ebebeb"/>';
+  svg.innerHTML = '<circle cx="14" cy="14" r="9" fill="none" style="stroke:var(--line);stroke-width:1.4"/><line x1="14" y1="14" x2="14" y2="6" style="stroke:var(--tint, var(--acc));stroke-width:2.2;stroke-linecap:round"/>';
   var ln = svg.querySelector('line'), vt = el('span', { 'class': 'v' });
   wrap.appendChild(svg); wrap.appendChild(el('span', { 'class': 'n', text: name })); wrap.appendChild(vt);
   function draw() { var n = (v - min) / (max - min); ln.setAttribute('transform', 'rotate(' + (-135 + n * 270) + ' 14 14)'); vt.textContent = fmt ? fmt(v) : v.toFixed(2); }
@@ -383,6 +391,274 @@ function scheduler() {
 }
 setInterval(scheduler, 25);
 
+// ---------- instruments: SYNTH and DRUMS (patches and kits from the Mac app) ----------
+var instruments = [];
+var SCALES = { 'MINOR PENT': [0, 3, 5, 7, 10], 'MAJOR PENT': [0, 2, 4, 7, 9], 'MINOR': [0, 2, 3, 5, 7, 8, 10], 'MAJOR': [0, 2, 4, 5, 7, 9, 11], 'DORIAN': [0, 2, 3, 5, 7, 9, 10], 'CHROMATIC': [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] };
+var NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+var WAVES = { sine: 'sine', tri: 'triangle', saw: 'sawtooth', square: 'square' };
+var PULSE = (function () { var n = 64, re = new Float32Array(n), im = new Float32Array(n), d = .35; for (var k = 1; k < n; k++) re[k] = 2 / (k * Math.PI) * Math.sin(k * Math.PI * d); return ctx.createPeriodicWave(re, im); })();
+function mergeDefaults(d, o) { var r = {}; for (var k in d) r[k] = d[k]; for (k in o) r[k] = o[k]; return r; }
+function P(o) { return mergeDefaults({ osc1: 'saw', osc2: 'off', osc2Level: 0, osc2Detune: 0, osc2Semi: 0, sub: 0, fmRatio: 1, fmAmount: 0, fmDecay: .4, pitchEnv: 0, pitchTime: .05, mono: false, octave: 0, cutoff: 2000, reso: .15, env: 1, fDecay: .4, fSustain: .4, attack: .005, decay: .5, sustain: .7, release: .4, glide: 0, wobble: 0, wobbleRate: .4, chorus: 0, drive: .1, dust: 0, level: .7 }, o); }
+var PATCHES = [
+  P({ name: 'SUB BASS', blurb: 'clean round sub, mono glide', osc1: 'sine', osc2: 'tri', osc2Level: .25, mono: true, octave: -1, cutoff: 700, reso: .05, env: 0, attack: .004, decay: .3, sustain: .95, release: .12, glide: .04, drive: .15, level: .85 }),
+  P({ name: '808 BASS', blurb: 'boomy pitch-drop 808, long tail', osc1: 'sine', pitchEnv: 12, pitchTime: .045, mono: true, octave: -1, cutoff: 2400, reso: 0, env: 0, attack: .001, decay: 2.2, sustain: 0, release: .3, glide: .06, drive: .45, level: .85 }),
+  P({ name: 'WONKY BASS', blurb: 'fat, slurred, dusty', osc1: 'saw', osc2: 'square', osc2Level: .6, osc2Detune: 9, sub: .5, mono: true, octave: -1, cutoff: 360, reso: .35, env: 2.2, fDecay: .25, fSustain: .2, attack: .005, decay: .4, sustain: .75, release: .15, glide: .09, wobble: 6, wobbleRate: .7, drive: .35, dust: .3, level: .7 }),
+  P({ name: 'TAPE HAZE PAD', blurb: 'detuned, tape-warped, nostalgic', osc1: 'saw', osc2: 'saw', osc2Level: .9, osc2Detune: 14, cutoff: 900, reso: .1, env: .6, fDecay: 2, fSustain: .5, attack: 1.2, decay: 1.5, sustain: .8, release: 2.5, wobble: 24, wobbleRate: .22, chorus: .45, drive: .1, dust: .6, level: .55 }),
+  P({ name: 'SUNRISE PAD', blurb: 'warm, wide, slow-blooming', osc1: 'saw', osc2: 'pulse', osc2Level: .7, osc2Detune: 7, sub: .2, cutoff: 1800, reso: .15, env: .8, fDecay: 1.2, fSustain: .6, attack: .6, decay: 1, sustain: .75, release: 1.8, wobble: 5, wobbleRate: .4, chorus: .85, drive: .1, dust: .15, level: .55 }),
+  P({ name: 'CHORUS CHORDS', blurb: 'chorused vintage poly stabs', osc1: 'pulse', osc2: 'saw', osc2Level: .5, osc2Detune: 4, sub: .3, cutoff: 1300, reso: .25, env: 2, fDecay: .35, fSustain: .25, attack: .005, decay: .5, sustain: .6, release: .5, wobble: 3, chorus: .95, drive: .2, level: .55 }),
+  P({ name: 'TAPE KEYS', blurb: 'worn electric piano, wow and flutter', osc1: 'sine', osc2: 'sine', osc2Level: .15, osc2Semi: 12, fmRatio: 1, fmAmount: 1.3, fmDecay: .3, cutoff: 4200, reso: 0, env: 0, attack: .002, decay: 1.6, sustain: .3, release: .5, wobble: 12, wobbleRate: .5, chorus: .3, drive: .25, dust: .5, level: .65 }),
+  P({ name: 'DREAM PLUCK', blurb: 'glassy, bright, decaying', osc1: 'saw', osc2: 'tri', osc2Level: .4, osc2Semi: 12, cutoff: 450, reso: .3, env: 3.6, fDecay: .22, fSustain: 0, attack: .002, decay: .7, sustain: 0, release: .6, wobble: 4, chorus: .7, drive: .1, dust: .1, level: .6 }),
+  P({ name: 'PHASE LEAD', blurb: 'swirling mono lead', osc1: 'saw', osc2: 'square', osc2Level: .6, osc2Detune: 6, mono: true, cutoff: 2200, reso: .3, env: 1, fDecay: .4, fSustain: .6, attack: .01, decay: .3, sustain: .85, release: .3, glide: .07, wobble: 5, wobbleRate: 5, chorus: .2, drive: .3, level: .55 }),
+  P({ name: 'HAZE BELL', blurb: 'faded FM bell', osc1: 'sine', osc2: 'sine', osc2Level: .1, osc2Semi: 19, fmRatio: 3.5, fmAmount: 2, fmDecay: 1.2, cutoff: 6000, reso: 0, env: 0, attack: .002, decay: 2.5, sustain: .1, release: 1.5, wobble: 18, wobbleRate: .3, chorus: .5, dust: .45, level: .55 })
+];
+function S(o) { return mergeDefaults({ kPitch: 45, kSweep: 110, kSweepTime: .035, kDecay: .32, kClick: 0, kDrive: 0, sPitch: 185, sBody: .07, sNoise: .16, sBright: .5, sLevel: 1, cDecay: .14, cBright: .25, hClosed: .035, hOpen: .28, hBright: .5, hLevel: 1, p1: 540, p2: 800, pDecay: .06, crush: 0, dull: 0, swing: 0, groove: [] }, o); }
+var STYLES = [
+  S({ name: 'DUSTY LOFI', blurb: 'soft round kick, crunchy snare, dull hats', kPitch: 48, kSweep: 70, kDecay: .38, sPitch: 170, sBody: .06, sNoise: .2, sBright: .3, hClosed: .04, hBright: .25, hLevel: .7, crush: .45, dull: .55, swing: .3, groove: ['x.......x.x.....', '....x.......x...', '................', 'x.x.x.x.x.x.x.x.', '...............x', '......x.........'] }),
+  S({ name: 'WONKY BEATS', blurb: 'punchy driven kick, tight snap, loose swing', kPitch: 52, kSweep: 140, kSweepTime: .025, kDecay: .3, kClick: .3, kDrive: .5, sPitch: 210, sBody: .05, sNoise: .12, sBright: .7, cDecay: .1, hClosed: .025, hBright: .6, p1: 420, p2: 610, crush: .25, swing: .45, groove: ['x.....x...x..x..', '....x.......x...', '.......x........', 'x.xx.x.xx.x.x.xx', '................', '..x.......x.....'] }),
+  S({ name: 'BOOM BAP', blurb: 'thick kick, cracking snare, swung hats', kPitch: 50, kSweep: 100, kDecay: .42, kClick: .15, kDrive: .2, sPitch: 190, sBody: .09, sNoise: .2, sBright: .55, hClosed: .04, hBright: .45, crush: .15, dull: .2, swing: .35, groove: ['x.........x..x..', '....x.......x...', '................', 'x.x.x.x.x.x.x.x.', '..............x.', '................'] }),
+  S({ name: 'TRAP 808', blurb: 'long booming 808, tight clap, rolling hats', kPitch: 42, kSweep: 60, kSweepTime: .06, kDecay: 1.2, kDrive: .4, sPitch: 230, sBody: .04, sNoise: .12, sBright: .8, cDecay: .18, cBright: .35, hClosed: .02, hOpen: .22, hBright: .85, groove: ['x......x..x.....', '........x.......', '........x.......', 'xxxxx.xxxx.xxxxx', '................', '...............x'] }),
+  S({ name: 'DRILL', blurb: 'sliding 808, dark snare, skipping hats', kPitch: 40, kSweep: 30, kSweepTime: .2, kDecay: 1.4, kDrive: .5, sPitch: 160, sBody: .06, sNoise: .18, sBright: .4, hClosed: .022, hBright: .75, p1: 380, p2: 520, groove: ['x.....x...x.....', '......x.......x.', '................', 'x..x..x.x..x..x.', '................', '...x.......x....'] }),
+  S({ name: 'CHICAGO FOOTWORK', blurb: 'fast short kicks, rim-shot claps, triplet feel', kPitch: 55, kSweep: 120, kSweepTime: .02, kDecay: .2, kClick: .4, sPitch: 260, sBody: .03, sNoise: .08, sBright: .8, cDecay: .09, cBright: .4, hClosed: .018, hBright: .7, p1: 700, p2: 1050, pDecay: .04, groove: ['x..x..x...x..x..', '................', '....x.......x...', '..x...x...x...x.', '................', 'x....x....x.....'] }),
+  S({ name: 'CHICAGO HOUSE', blurb: 'four-on-the-floor, clap on 2 and 4, open hats', kPitch: 50, kSweep: 130, kSweepTime: .03, kDecay: .4, kClick: .2, sLevel: .6, cDecay: .16, hClosed: .03, hOpen: .22, hBright: .65, crush: .1, groove: ['x...x...x...x...', '................', '....x.......x...', 'x.x.x.x.x.x.x.x.', '..x...x...x...x.', '................'] }),
+  S({ name: 'EDM BIG ROOM', blurb: 'hard clicky kick, huge clap, bright hats', kPitch: 52, kSweep: 220, kSweepTime: .02, kDecay: .45, kClick: .8, kDrive: .8, sPitch: 220, sBody: .08, sNoise: .22, sBright: .9, cDecay: .25, cBright: .5, hClosed: .03, hOpen: .3, hBright: .95, groove: ['x...x...x...x...', '....x.......x...', '....x.......x...', '..x...x...x...x.', '..x...x...x...x.', '................'] }),
+  S({ name: 'ELECTRO', blurb: 'snappy 808 kick, metallic snare, crisp hats', kPitch: 48, kSweep: 90, kDecay: .5, kDrive: .2, sPitch: 240, sBody: .05, sNoise: .14, sBright: .85, hClosed: .028, hBright: .9, p1: 600, p2: 940, groove: ['x......x..x.....', '....x.......x...', '................', 'x.x.x.x.x.x.x.xx', '................', '..x....x.....x..'] }),
+  S({ name: 'MINIMAL', blurb: 'tight short kick, clicky rims, ticking hats', kPitch: 56, kSweep: 80, kSweepTime: .02, kDecay: .22, kClick: .35, sBright: .7, sLevel: .5, cDecay: .08, hClosed: .015, hBright: .8, hLevel: .8, p1: 900, p2: 1300, pDecay: .03, groove: ['x...x...x...x...', '................', '........x.......', '.xx..xx..xx..xx.', '................', 'x..x.....x..x...'] })
+];
+var SOUNDS = [['KICK', 'kick'], ['SNARE', 'snare'], ['CLAP', 'clap'], ['HAT', 'hat'], ['OPEN HAT', 'openHat'], ['PERC', 'perc'], ['RIM', 'rim'], ['SHAKER', 'shaker'],
+  ['808', 'sub'], ['KICK 2', 'kick', -3, 1.6], ['SNARE 2', 'snare', 3, .6], ['SNAP', 'clap', 7, .45], ['TOM LO', 'tom', -5], ['TOM HI', 'tom', 4, .8], ['BELL', 'bell'], ['CRASH', 'crash']]
+  .map(function (a) { return { name: a[0], voice: a[1], semis: a[2] || 0, decay: a[3] || 1 }; });
+var DRUM_LANES = ['KICK', 'SNARE', 'CLAP', 'HAT', 'OPEN', 'PERC'];
+
+function driveCurve(amt) { var n = 1024, c = new Float32Array(n), k = 1 + amt * 12; for (var i = 0; i < n; i++) { var x = i / (n - 1) * 2 - 1; c[i] = Math.tanh(k * x) / Math.tanh(k); } return c; }
+function crushCurve(amt) { var n = 4096, c = new Float32Array(n); if (amt <= 0) { for (var i = 0; i < n; i++) c[i] = i / (n - 1) * 2 - 1; return c; } var q = Math.pow(2, 16 - amt * 12 - 1); for (i = 0; i < n; i++) { var x = i / (n - 1) * 2 - 1; c[i] = Math.round(x * q) / q; } return c; }
+function hz(n) { return 40 * Math.pow(2, n * 9); }
+function hzNorm(h) { return Math.max(0, Math.min(1, Math.log(h / 40) / Math.LN2 / 9)); }
+var fmtHz = function (n) { var h = hz(n); return h >= 1000 ? (h / 1000).toFixed(1) + 'k' : Math.round(h) + ''; };
+var fmtSec = function (v) { return v < 1 ? Math.round(v * 1000) + 'ms' : v.toFixed(1) + 's'; };
+function stepSec() { return 15 / state.bpm; }
+
+function instPanel(ins, title, tint) {
+  var body = panel(title, tint), p = body.parentNode; ins.panel = p;
+  var hdr = p.querySelector('header'); ins.titleEl = hdr.firstChild;
+  hdr.appendChild(el('button', { 'class': 'x', text: '×', onclick: function () { ins.remove(); } }));
+  return body;
+}
+function runButton(ins) {
+  var b = el('button', { text: '▶ RUN' });
+  b.onclick = function () { ctx.resume(); ins.on = !ins.on; b.className = ins.on ? 'on' : ''; b.textContent = ins.on ? '■ STOP' : '▶ RUN'; ins.nextBeat = Math.ceil(beatAt(ctx.currentTime) * 4 - 1e-6) / 4; if (!ins.on) ins.allOff && ins.allOff(); ins.cells.forEach(function (r) { r.forEach(function (c) { c.classList.remove('cur'); }); }); };
+  ins.runBtn = b; return b;
+}
+function removeInst(ins) { ins.on = false; ins.allOff && ins.allOff(); try { ins.out.disconnect(); } catch (e) {} ins.panel.remove(); instruments.splice(instruments.indexOf(ins), 1); }
+
+// ----- SYNTH -----
+function Synth() {
+  var s = this; s.kind = 'synth'; s.on = false; s.nextBeat = 0; s.voices = {}; s.mono = null; s.oct = 0; s.root = 9; s.scale = 'MINOR PENT';
+  s.notes = [0, -1, -1, 0, -1, -1, 3, -1, 0, -1, -1, 4, -1, 2, -1, -1];
+  s.in = ctx.createGain(); s.shaper = ctx.createWaveShaper(); s.shaper.oversample = '2x';
+  s.dry = ctx.createGain(); s.wet = ctx.createGain(); s.out = ctx.createGain();
+  s.in.connect(s.shaper); s.shaper.connect(s.dry); s.dry.connect(s.out); s.wet.connect(s.out); s.out.connect(master);
+  var lfo = ctx.createOscillator(); lfo.frequency.value = .7; lfo.start();
+  [.011, .017].forEach(function (dt, i) { var d = ctx.createDelay(.05); d.delayTime.value = dt; var lg = ctx.createGain(); lg.gain.value = .0025 * (i ? -1 : 1); lfo.connect(lg); lg.connect(d.delayTime); s.shaper.connect(d);
+    if (ctx.createStereoPanner) { var pn = ctx.createStereoPanner(); pn.pan.value = i ? .8 : -.8; d.connect(pn); pn.connect(s.wet); } else d.connect(s.wet); });
+  s.wob = ctx.createOscillator(); s.wobG = ctx.createGain(); s.wobG.gain.value = 0; s.wob.connect(s.wobG); s.wob.start();
+  var body = instPanel(s, 'SYNTH', 'var(--a)'); s.body = body;
+  var patchSel = el('select', {}); PATCHES.forEach(function (p, i) { patchSel.appendChild(el('option', { value: i, text: p.name })); });
+  patchSel.onchange = function () { s.setPatch(PATCHES[+patchSel.value]); };
+  s.blurb = el('span', { 'class': 'dim grow' });
+  var octLbl = el('b', { text: 'OCT 0' });
+  function setOct(v) { s.oct = Math.max(-3, Math.min(3, v)); octLbl.textContent = 'OCT ' + (s.oct > 0 ? '+' : '') + s.oct; s.drawKeys(); }
+  var rootSel = el('select', {}); NOTE_NAMES.forEach(function (n, i) { rootSel.appendChild(el('option', { value: i, text: n })); }); rootSel.value = s.root;
+  rootSel.onchange = function () { s.root = +rootSel.value; s.drawGrid(); };
+  var scaleSel = el('select', {}); Object.keys(SCALES).forEach(function (k) { scaleSel.appendChild(el('option', { value: k, text: k })); });
+  scaleSel.onchange = function () { s.scale = scaleSel.value; s.drawGrid(); };
+  body.appendChild(el('div', { 'class': 'row' }, [patchSel, s.blurb]));
+  body.appendChild(el('div', { 'class': 'row' }, [runButton(s), el('button', { text: '−', onclick: function () { setOct(s.oct - 1); } }), octLbl, el('button', { text: '+', onclick: function () { setOct(s.oct + 1); } }), rootSel, scaleSel]));
+  s.k = {}; s.knobs = {};
+  var kr = el('div', { 'class': 'row' });
+  function K(key, name, min, max, fmt, toKnob, fromKnob) {
+    var w = knob(name, min, max, min, fmt, function (v) { s.k[key] = fromKnob ? fromKnob(v) : v; s.apply(key); });
+    s.knobs[key] = { w: w, set: function (val) { var v = toKnob ? toKnob(val) : val; w.setNorm((v - min) / (max - min)); } }; kr.appendChild(w);
+  }
+  K('cutoff', 'CUTOFF', 0, 1, fmtHz, hzNorm, hz); K('reso', 'RESO', 0, 1, pct); K('env', 'ENV', 0, 5, function (v) { return v.toFixed(1) + 'oct'; });
+  K('attack', 'ATTACK', 0, 3, fmtSec); K('release', 'RELEASE', 0, 4, fmtSec); K('glide', 'GLIDE', 0, .3, fmtSec);
+  K('wobble', 'WOBBLE', 0, 40, function (v) { return Math.round(v) + 'c'; }); K('chorus', 'CHORUS', 0, 1, pct); K('drive', 'DRIVE', 0, 1, pct);
+  K('gate', 'GATE', .1, 1, pct); K('level', 'LEVEL', 0, 1.5, pct);
+  body.appendChild(kr);
+  s.keys = el('div', { 'class': 'keys', style: '--tint:var(--a)' }); body.appendChild(s.keys);
+  s.grid = el('div', { 'class': 'seq', style: '--tint:var(--a)' }); body.appendChild(s.grid);
+  body.appendChild(el('div', { 'class': 'dim', text: 'Play the keys, or tap the grid (one note per step) and press RUN. It follows the BPM and the other sequencers.' }));
+  s.k.gate = .5; s.setPatch(PATCHES[0]); s.knobs.gate.set(.5); setOct(0); s.drawGrid(); s.bindKeys();
+}
+Synth.prototype.remove = function () { removeInst(this); };
+Synth.prototype.setPatch = function (p) {
+  var s = this, gate = s.k.gate; s.allOff(); s.patch = p; s.k = mergeDefaults(p, {}); s.k.gate = gate || .5; s.blurb.textContent = p.blurb; s.titleEl.textContent = 'SYNTH · ' + p.name;
+  ['cutoff', 'reso', 'env', 'attack', 'release', 'glide', 'wobble', 'chorus', 'drive', 'level'].forEach(function (k) { s.knobs[k].set(p[k]); });
+  s.wob.frequency.value = p.wobbleRate;
+};
+Synth.prototype.apply = function (key) {
+  var s = this, k = s.k, t = ctx.currentTime;
+  if (key === 'level') s.out.gain.setTargetAtTime(k.level, t, .02);
+  if (key === 'drive') s.shaper.curve = driveCurve(k.drive);
+  if (key === 'chorus') { s.wet.gain.setTargetAtTime(k.chorus * .8, t, .02); s.dry.gain.setTargetAtTime(1 - k.chorus * .35, t, .02); }
+  if (key === 'wobble') s.wobG.gain.setTargetAtTime(k.wobble, t, .02);
+  if (key === 'cutoff' || key === 'reso') for (var n in s.voices) { var v = s.voices[n]; if (key === 'reso') v.flt.Q.setTargetAtTime(.7 + k.reso * 16, t, .02); else if (!k.env) v.flt.frequency.setTargetAtTime(k.cutoff, t, .02); }
+};
+Synth.prototype.noteOn = function (midi, t, vel) {
+  var s = this, p = s.k; t = Math.max(t || 0, ctx.currentTime); vel = vel || .9;
+  var f = 440 * Math.pow(2, (midi + 12 * p.octave - 69) / 12);
+  if (p.mono && s.mono && s.mono.alive) {
+    var mv = s.mono; mv.oscs.forEach(function (o) { o.o.frequency.cancelScheduledValues(t); o.o.frequency.setTargetAtTime(f * o.mul, t, Math.max(.003, p.glide / 3)); });
+    if (mv.fm) mv.fm.frequency.setTargetAtTime(f * p.fmRatio, t, Math.max(.003, p.glide / 3));
+    delete s.voices[mv.note]; mv.note = midi; s.voices[midi] = mv;
+    if (p.sustain < .05) s.envelope(mv, t, vel); return mv;
+  }
+  if (s.voices[midi]) s.release(s.voices[midi], t);
+  var v = { note: midi, oscs: [], extra: [], alive: true };
+  v.amp = ctx.createGain(); v.amp.gain.value = 0; v.flt = ctx.createBiquadFilter(); v.flt.type = 'lowpass'; v.flt.Q.value = .7 + p.reso * 16;
+  v.flt.connect(v.amp); v.amp.connect(s.in);
+  var pe = p.pitchEnv ? Math.pow(2, p.pitchEnv / 12) : 1;
+  function osc(type, mul, det, lvl) {
+    if (type === 'off' || lvl <= 0) return null; var o = ctx.createOscillator(); if (type === 'pulse') o.setPeriodicWave(PULSE); else o.type = WAVES[type];
+    o.frequency.setValueAtTime(f * mul * pe, t); if (pe !== 1) o.frequency.exponentialRampToValueAtTime(f * mul, t + p.pitchTime);
+    o.detune.value = det; s.wobG.connect(o.detune); var g = ctx.createGain(); g.gain.value = lvl * .5; o.connect(g); g.connect(v.flt); o.start(t); v.oscs.push({ o: o, mul: mul }); return o;
+  }
+  var o1 = osc(p.osc1, 1, 0, 1); osc(p.osc2, Math.pow(2, p.osc2Semi / 12), p.osc2Detune, p.osc2Level); osc('sine', .5, 0, p.sub);
+  if (p.fmAmount > 0 && o1) { var m = ctx.createOscillator(); m.frequency.value = f * p.fmRatio; var mg = ctx.createGain(); mg.gain.setValueAtTime(p.fmAmount * f * p.fmRatio, t); mg.gain.setTargetAtTime(0, t, p.fmDecay / 3); m.connect(mg); mg.connect(o1.frequency); m.start(t); v.fm = m; v.extra.push(m); }
+  if (p.dust > 0) { var nz = ctx.createBufferSource(); nz.buffer = noiseBuf; nz.loop = true; var hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2500; var ng = ctx.createGain(); ng.gain.value = p.dust * .04; nz.connect(hp); hp.connect(ng); ng.connect(v.amp); nz.start(t, Math.random() * .8); v.extra.push(nz); }
+  s.envelope(v, t, vel);
+  s.voices[midi] = v; if (p.mono) s.mono = v; return v;
+};
+Synth.prototype.envelope = function (v, t, vel) {
+  var p = this.k, a = Math.max(.002, p.attack), peak = vel * .32, g = v.amp.gain, fq = v.flt.frequency;
+  g.cancelScheduledValues(t); g.setValueAtTime(g.value || 0, t); g.linearRampToValueAtTime(peak, t + a); g.setTargetAtTime(peak * p.sustain, t + a, Math.max(.01, p.decay / 3));
+  var base = Math.min(18000, p.cutoff); fq.cancelScheduledValues(t);
+  if (p.env > 0) { fq.setValueAtTime(base, t); fq.linearRampToValueAtTime(Math.min(18000, base * Math.pow(2, p.env)), t + a); fq.setTargetAtTime(Math.min(18000, base * Math.pow(2, p.env * p.fSustain)), t + a, Math.max(.01, p.fDecay / 3)); }
+  else fq.setValueAtTime(base, t);
+};
+Synth.prototype.release = function (v, t) {
+  if (!v.alive) return; v.alive = false; var r = Math.max(.01, this.k.release), g = v.amp.gain;
+  if (g.cancelAndHoldAtTime) g.cancelAndHoldAtTime(t); else { g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); }
+  g.setTargetAtTime(0, t, r / 4); var end = t + r * 1.6 + .05;
+  v.oscs.forEach(function (o) { o.o.stop(end); }); v.extra.forEach(function (o) { o.stop(end); });
+  if (this.mono === v) this.mono = null;
+};
+Synth.prototype.noteOff = function (midi, t) {
+  var v = this.voices[midi]; if (!v) return; delete this.voices[midi]; if (v.note !== midi) return; this.release(v, Math.max(t || 0, ctx.currentTime));
+};
+Synth.prototype.allOff = function () { for (var n in this.voices) this.noteOff(+n); this.voices = {}; };
+Synth.prototype.rowNote = function (r) { var sc = SCALES[this.scale]; return 48 + this.root + 12 * this.oct + sc[r % sc.length] + 12 * Math.floor(r / sc.length); };
+Synth.prototype.drawGrid = function () {
+  var s = this; s.grid.innerHTML = ''; s.cells = [];
+  for (var r = 7; r >= 0; r--) {
+    var nn = s.rowNote(r); s.grid.appendChild(el('span', { 'class': 'dim', text: NOTE_NAMES[nn % 12] + (Math.floor(nn / 12) - 1) })); var row = [];
+    for (var st = 0; st < 16; st++) (function (r, st) {
+      var c = el('i', { 'class': (st >> 2) % 2 ? '' : 'q' }); if (s.notes[st] === r) c.classList.add('on');
+      c.onclick = function () { s.notes[st] = s.notes[st] === r ? -1 : r; s.drawGrid(); if (s.notes[st] === r && !s.on) { ctx.resume(); var n = s.rowNote(r), t = ctx.currentTime + .01; s.noteOn(n, t); s.noteOff(n, t + .2); } };
+      row.push(c); s.grid.appendChild(c);
+    })(r, st);
+    s.cells.push(row);
+  }
+};
+Synth.prototype.drawKeys = function () {
+  var s = this; s.keys.innerHTML = ''; s.keyEls = {}; var base = 48 + 12 * s.oct, whites = 14, wi = 0;
+  for (var i = 0; i < 24; i++) { var pc = i % 12, black = [1, 3, 6, 8, 10].indexOf(pc) >= 0, k = el('div', { 'class': black ? 'b' : 'w' }); k.dataset.note = base + i;
+    if (black) k.style.left = 'calc(' + (wi * 100 / whites) + '% - ' + (100 / whites * .3) + '%)', k.style.width = (100 / whites * .6) + '%';
+    else { if (pc === 0) k.appendChild(el('span', { text: 'C' + (Math.floor((base + i) / 12) - 1) })); wi++; }
+    s.keys.appendChild(k); s.keyEls[base + i] = k; }
+};
+Synth.prototype.bindKeys = function () {
+  var s = this, held = {};
+  function keyAt(x, y) { var e = document.elementFromPoint(x, y); while (e && e !== s.keys && !(e.dataset && e.dataset.note)) e = e.parentNode; return e && e !== s.keys ? +e.dataset.note : null; }
+  function press(id, n) { if (held[id] === n) return; release(id); if (n === null) return; held[id] = n; ctx.resume(); s.noteOn(n, ctx.currentTime); if (s.keyEls[n]) s.keyEls[n].classList.add('on'); }
+  function release(id) { var n = held[id]; if (n === undefined) return; delete held[id]; s.noteOff(n, ctx.currentTime); if (s.keyEls[n] && Object.keys(held).every(function (k) { return held[k] !== n; })) s.keyEls[n].classList.remove('on'); }
+  s.keys.addEventListener('pointerdown', function (e) { e.preventDefault(); try { s.keys.setPointerCapture(e.pointerId); } catch (x) {} press(e.pointerId, keyAt(e.clientX, e.clientY)); });
+  s.keys.addEventListener('pointermove', function (e) { if (held[e.pointerId] !== undefined) press(e.pointerId, keyAt(e.clientX, e.clientY)); });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (t) { s.keys.addEventListener(t, function (e) { release(e.pointerId); }); });
+};
+Synth.prototype.step = function (st, t) { var r = this.notes[st]; if (r < 0) return; var n = this.rowNote(r); this.noteOn(n, t, st % 4 === 0 ? .95 : .8); this.noteOff(n, t + this.k.gate * stepSec()); };
+Synth.prototype.swingAmt = function () { return 0; };
+
+// ----- DRUMS -----
+function Drums() {
+  var d = this; d.kind = 'drums'; d.on = false; d.nextBeat = 0; d.tune = 0; d.level = .9;
+  d.bus = ctx.createGain(); d.crush = ctx.createWaveShaper(); d.dull = ctx.createBiquadFilter(); d.dull.type = 'lowpass'; d.out = ctx.createGain();
+  d.bus.connect(d.crush); d.crush.connect(d.dull); d.dull.connect(d.out); d.out.connect(master);
+  d.kickDrive = ctx.createWaveShaper(); d.kickDrive.connect(d.bus);
+  var body = instPanel(d, 'DRUMS', 'var(--b)');
+  var styleSel = el('select', {}); STYLES.forEach(function (s, i) { styleSel.appendChild(el('option', { value: i, text: s.name })); });
+  styleSel.onchange = function () { d.setStyle(STYLES[+styleSel.value], true); };
+  d.blurb = el('span', { 'class': 'dim grow' });
+  body.appendChild(el('div', { 'class': 'row' }, [styleSel, d.blurb]));
+  d.swingKnob = knob('SWING', 0, .6, 0, pct, function (v) { d.swing = v; });
+  body.appendChild(el('div', { 'class': 'row' }, [runButton(d), d.swingKnob, knob('TUNE', -7, 7, 0, function (v) { return (v > 0 ? '+' : '') + Math.round(v); }, function (v) { d.tune = v; }),
+    knob('LEVEL', 0, 1.5, .9, pct, function (v) { d.out.gain.setTargetAtTime(v, ctx.currentTime, .02); }),
+    el('button', { text: 'CLEAR', onclick: function () { d.grid.forEach(function (r) { r.fill(0); }); d.drawGrid(); } }),
+    el('button', { text: 'GROOVE', onclick: function () { d.loadGroove(); } })]));
+  var pads = el('div', { 'class': 'pads drumpads' });
+  SOUNDS.forEach(function (snd, i) { var p = el('div', { 'class': 'pad full', text: snd.name }); p.onpointerdown = function (e) { e.preventDefault(); ctx.resume(); d.hit(i, ctx.currentTime, 1); p.classList.add('play'); setTimeout(function () { p.classList.remove('play'); }, 120); }; pads.appendChild(p); });
+  body.appendChild(pads);
+  d.gridEl = el('div', { 'class': 'seq', style: '--tint:var(--b)' }); body.appendChild(d.gridEl);
+  body.appendChild(el('div', { 'class': 'dim', text: 'Tap pads to play live. The grid is the beat: tap squares, then RUN. GROOVE reloads the style\'s starter beat.' }));
+  d.setStyle(STYLES[0], true);
+}
+Drums.prototype.remove = function () { removeInst(this); };
+Drums.prototype.setStyle = function (st, groove) {
+  var d = this; d.style = st; d.blurb.textContent = st.blurb; d.titleEl.textContent = 'DRUMS · ' + st.name;
+  d.crush.curve = crushCurve(st.crush); d.dull.frequency.value = 600 + 17400 * Math.pow(1 - st.dull, 2); d.kickDrive.curve = driveCurve(st.kDrive);
+  d.swingKnob.setNorm(st.swing / .6); if (groove) d.loadGroove();
+};
+Drums.prototype.loadGroove = function () { var g = this.style.groove; this.grid = DRUM_LANES.map(function (_, l) { var row = new Array(16).fill(0); for (var i = 0; i < 16; i++) row[i] = g[l] && g[l][i] === 'x' ? 1 : 0; return row; }); this.drawGrid(); };
+Drums.prototype.drawGrid = function () {
+  var d = this; d.gridEl.innerHTML = ''; d.cells = [];
+  DRUM_LANES.forEach(function (n, l) { d.gridEl.appendChild(el('span', { 'class': 'dim', text: n })); var row = [];
+    for (var st = 0; st < 16; st++) (function (st) { var c = el('i', { 'class': (st >> 2) % 2 ? '' : 'q' }); if (d.grid[l][st]) c.classList.add('on');
+      c.onclick = function () { d.grid[l][st] ^= 1; c.classList.toggle('on'); if (d.grid[l][st] && !d.on) { ctx.resume(); d.hit(l, ctx.currentTime, 1); } }; row.push(c); d.gridEl.appendChild(c); })(st);
+    d.cells.push(row); });
+};
+Drums.prototype.step = function (st, t) { var d = this; d.grid.forEach(function (row, l) { if (row[st]) d.hit(l, t, st % 4 === 0 ? 1 : .8); }); };
+Drums.prototype.swingAmt = function () { return this.swing || 0; };
+Drums.prototype.hit = function (idx, t, vel) {
+  var d = this, st = d.style, snd = SOUNDS[idx], pf = Math.pow(2, (snd.semis + d.tune) / 12), dm = snd.decay, ny = ctx.sampleRate / 2 - 100;
+  t = Math.max(t, ctx.currentTime); vel = vel || 1;
+  function amp(peak, dec, dest) { var g = ctx.createGain(); g.gain.setValueAtTime(peak * vel, t); g.gain.exponentialRampToValueAtTime(.0005, t + Math.max(.005, dec)); g.connect(dest || d.bus); return g; }
+  function tone(type, f0, f1, sweep, peak, dec, dest) { var o = ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(f0, t); if (f1 && f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + sweep); o.connect(amp(peak, dec, dest)); o.start(t); o.stop(t + dec + .05); }
+  function noise(ftype, freq, q, peak, dec, dest) { var n = ctx.createBufferSource(); n.buffer = noiseBuf; var f = ctx.createBiquadFilter(); f.type = ftype; f.frequency.value = Math.min(ny, freq); f.Q.value = q || .7; n.connect(f); f.connect(amp(peak, dec, dest)); n.start(t, Math.random() * .5); n.stop(t + dec + .05); return f; }
+  switch (snd.voice) {
+    case 'kick': tone('sine', (st.kPitch + st.kSweep) * pf, st.kPitch * pf, st.kSweepTime, 1, st.kDecay * dm, d.kickDrive); if (st.kClick) noise('highpass', 2500, .7, st.kClick * .6, .008); break;
+    case 'sub': tone('sine', st.kPitch * 2 * pf, st.kPitch * pf, .06, .95, 1.3 * dm, d.kickDrive); break;
+    case 'snare': tone('triangle', st.sPitch * 1.5 * pf, st.sPitch * pf, .02, .7 * st.sLevel, Math.max(.03, st.sBody * 1.6) * dm); noise('highpass', 900 + st.sBright * 3500, .7, .55 * st.sLevel, st.sNoise * dm); break;
+    case 'clap': var g = ctx.createGain(), n = ctx.createBufferSource(), f = ctx.createBiquadFilter(); n.buffer = noiseBuf; f.type = 'bandpass'; f.frequency.value = (1000 + st.cBright * 1800) * pf; f.Q.value = 1.2; n.connect(f); f.connect(g); g.connect(d.bus);
+      g.gain.setValueAtTime(0, t); [0, .011, .022].forEach(function (o) { g.gain.setValueAtTime(.9 * vel, t + o); g.gain.setTargetAtTime(.1, t + o, .003); }); g.gain.setValueAtTime(.7 * vel, t + .033); g.gain.exponentialRampToValueAtTime(.0005, t + .033 + st.cDecay * dm);
+      n.start(t); n.stop(t + .1 + st.cDecay * dm); break;
+    case 'hat': noise('highpass', (6500 + st.hBright * 4500) * pf, .7, .4 * st.hLevel, st.hClosed * dm); break;
+    case 'openHat': noise('highpass', (6000 + st.hBright * 4500) * pf, .7, .32 * st.hLevel, st.hOpen * dm); break;
+    case 'perc': tone('square', st.p1 * pf, 0, 0, .18, st.pDecay * 2.5 * dm); tone('square', st.p2 * pf, 0, 0, .18, st.pDecay * 2.5 * dm); break;
+    case 'rim': tone('triangle', 1700 * pf, 0, 0, .45, .02 * dm); tone('sine', 480 * pf, 0, 0, .35, .03 * dm); break;
+    case 'shaker': var sg = ctx.createGain(), sn = ctx.createBufferSource(), sf = ctx.createBiquadFilter(); sn.buffer = noiseBuf; sf.type = 'bandpass'; sf.frequency.value = Math.min(ny, 5500 * pf); sf.Q.value = .8; sn.connect(sf); sf.connect(sg); sg.connect(d.bus);
+      sg.gain.setValueAtTime(0, t); sg.gain.linearRampToValueAtTime(.35 * vel, t + .015); sg.gain.exponentialRampToValueAtTime(.0005, t + .015 + .09 * dm); sn.start(t); sn.stop(t + .2 * dm + .05); break;
+    case 'tom': tone('sine', 190 * pf, 125 * pf, .08, .85, .4 * dm); break;
+    case 'bell': tone('sine', 1180 * pf, 0, 0, .22, .9 * dm); tone('sine', 1663 * pf, 0, 0, .15, .6 * dm); tone('square', 590 * pf, 0, 0, .05, .3 * dm); break;
+    case 'crash': noise('highpass', 4000 * pf, .5, .3, 1.4 * dm); noise('bandpass', 7500 * pf, 2, .15, .9 * dm); break;
+  }
+};
+
+function instScheduler() {
+  var ahead = ctx.currentTime + .12;
+  instruments.forEach(function (ins) {
+    if (!ins.on) return;
+    while (true) {
+      var t = state.anchor + ins.nextBeat * 60 / state.bpm; if (t > ahead) break;
+      var st = ((Math.round(ins.nextBeat * 4) % 16) + 16) % 16, sw = st % 2 ? ins.swingAmt() * stepSec() * .66 : 0;
+      if (t >= ctx.currentTime - .01) ins.step(st, t + sw);
+      (function (ins, st, t) { setTimeout(function () { if (!ins.on) return; ins.cells.forEach(function (r) { r.forEach(function (c, k) { c.classList.toggle('cur', k === st); }); }); }, Math.max(0, (t - ctx.currentTime) * 1000)); })(ins, st, t);
+      ins.nextBeat += .25;
+    }
+  });
+}
+setInterval(instScheduler, 25);
+function addInstrument(kind) { var ins = kind === 'synth' ? new Synth() : new Drums(); instruments.push(ins); return ins; }
+addInstrument('drums'); addInstrument('synth');
+
 // x/y pad — joystick drives it
 var xyBody = panel('X / Y → focused FX', 'var(--acc)');
 var xy = el('div', { id: 'xy', 'data-addr': 'xy' }, [el('b')]); xyBody.appendChild(xy);
@@ -402,6 +678,7 @@ function tap() { var n = performance.now(); if (taps.length && n - taps[taps.len
 $('tap').onclick = tap; TARGETS.tap = { press: tap };
 $('quant').onchange = function () { state.quant = +this.value; };
 $('addDeck').onclick = function () { ctx.resume(); addDeck(); };
+$('addInst').onchange = function () { var k = this.value; this.value = ''; if (!k) return; ctx.resume(); var ins = addInstrument(k); ins.panel.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
 var recorder = null, chunks = [];
 $('rec').onclick = function () {
   if (recorder) { recorder.stop(); return; }
